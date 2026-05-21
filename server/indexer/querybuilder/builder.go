@@ -24,6 +24,22 @@ var weights = map[string]float64{
 	"title":    12,
 }
 
+// conjunctionStopWords lists tokens that score ~0 in TF-IDF because they appear
+// in virtually every document (IDF ≈ 0). Including them in a ConjunctionQuery
+// causes the conjunction to reject documents that otherwise clearly match.
+// They are still used in MatchPhraseQuery, so exact-phrase searches are unaffected.
+var conjunctionStopWords = map[string]struct{}{
+	"a": {}, "an": {}, "the": {},
+	"and": {}, "or": {}, "but": {}, "nor": {}, "so": {}, "yet": {},
+	"at": {}, "by": {}, "for": {}, "in": {}, "of": {}, "on": {}, "to": {}, "up": {}, "as": {},
+	"is": {}, "are": {}, "was": {}, "were": {}, "be": {}, "been": {}, "being": {},
+	"have": {}, "has": {}, "had": {}, "do": {}, "does": {}, "did": {},
+	"will": {}, "would": {}, "shall": {}, "should": {}, "may": {}, "might": {}, "can": {}, "could": {},
+	"i": {}, "it": {}, "its": {}, "he": {}, "she": {}, "we": {}, "they": {},
+	"this": {}, "that": {}, "these": {}, "those": {},
+	"not": {}, "no": {}, "if": {}, "then": {}, "with": {}, "from": {},
+}
+
 func Build(s string) query.Query {
 	if strings.TrimSpace(s) == "" {
 		return query.NewMatchNoneQuery()
@@ -35,6 +51,7 @@ func Build(s string) query.Query {
 	}
 
 	qs := []query.Query{}
+	conjQs := []query.Query{} // like qs but with stop words excluded
 	nqs := []query.Query{}
 
 	for _, t := range qt {
@@ -43,14 +60,25 @@ func Build(s string) query.Query {
 			nqs = append(nqs, q)
 		} else {
 			qs = append(qs, q)
+			if _, isStop := conjunctionStopWords[strings.ToLower(t.Value)]; !isStop {
+				conjQs = append(conjQs, q)
+			}
 		}
 	}
 	if len(qt) > 1 && !anyFieldSpecific(qt) {
 		// create a full phrase query from the query string to get exact matches for the full query
 		pq := createMatchPhraseQuery(s, 2)
+		// Build the conjunction only from content words. Stop words (is, the, of…)
+		// have IDF≈0 and score 0 in TF-IDF, which causes the ConjunctionQuery to
+		// silently reject documents that otherwise clearly match.
+		// The PhraseQuery still uses the full query string so exact-phrase searches
+		// continue to work correctly.
+		if len(conjQs) == 0 {
+			conjQs = qs // all stop words — fall back to including everything
+		}
 		qs = []query.Query{
 			bleve.NewDisjunctionQuery(
-				bleve.NewConjunctionQuery(qs...),
+				bleve.NewConjunctionQuery(conjQs...),
 				pq,
 			),
 		}
